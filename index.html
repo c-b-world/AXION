@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AXIØN — 6Keys Rhythm Game</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #090b12; color: #f4f6ff; }
+    main { max-width: 980px; margin: 0 auto; padding: 20px; }
+    h1 { margin: 0 0 4px; letter-spacing: .08em; }
+    .sub { color: #aab3cc; margin-bottom: 18px; }
+    .panel { background: #121627; border: 1px solid #29304d; border-radius: 16px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    label { display: grid; gap: 6px; color: #cbd3ec; font-size: 14px; }
+    input, button, select { font: inherit; }
+    select { border: 1px solid #29304d; border-radius: 999px; padding: 9px 14px; background: #0b0f1d; color: #f4f6ff; }
+    button { border: 0; border-radius: 999px; padding: 10px 18px; background: #6ee7ff; color: #071018; font-weight: 700; cursor: pointer; }
+    button.secondary { background: #29304d; color: #f4f6ff; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    #meta { white-space: pre-wrap; color: #cbd3ec; }
+    #diagnostics { white-space: pre-wrap; color: #ffb4b4; max-height: 220px; overflow: auto; }
+    #stageWrap { position: relative; }
+    canvas { display: block; width: min(100%, 560px); height: min(72vh, 720px); margin: 0 auto; background: #05070d; border: 1px solid #29304d; border-radius: 18px; touch-action: none; }
+    #hud { position: absolute; inset: 14px 18px auto; display: flex; justify-content: space-between; pointer-events: none; text-shadow: 0 2px 12px #000; }
+    #judgement { font-size: clamp(28px, 6vw, 52px); font-weight: 900; letter-spacing: .08em; text-align: center; }
+    .hint { color: #aab3cc; text-align: center; }
+    code { color: #6ee7ff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>AXIØN</h1>
+  <div class="sub">6Keys rhythm game — .axon chart engine</div>
+
+  <section class="panel">
+    <div class="row">
+      <label>.axon 譜面<input id="chartFile" type="file" accept=".axon,text/plain" /></label>
+      <label>音源（.ogg 推奨）<input id="audioFile" type="file" accept="audio/*,.ogg" /></label>
+      <button id="sampleButton">サンプルで遊ぶ</button>
+      <button id="loadButton" class="secondary">読み込む</button>
+      <label>難易度<select id="difficultySelect" disabled></select></label>
+      <button id="playButton" disabled>再生</button>
+      <button id="pauseButton" class="secondary" disabled>一時停止</button>
+    </div>
+    <p id="meta">「サンプルで遊ぶ」ですぐに遊べます。自分の <code>.axon</code> 譜面と音源も読み込めます。</p>
+    <pre id="diagnostics"></pre>
+  </section>
+
+  <section class="panel" id="stageWrap">
+    <div id="hud">
+      <div><div id="score">SCORE 0</div><div id="combo">COMBO 0</div></div>
+      <div id="time">0.00s</div>
+    </div>
+    <canvas id="stage" width="560" height="720"></canvas>
+    <div id="judgement">READY</div>
+    <p class="hint">PC: <code>S D F J K L</code>（キー押下がフリック代わり）／ スマホ: タップ・長押し・スワイプでフリック。</p>
+  </section>
+</main>
+
+<script type="module">
+import {
+  AxonAudioPlayer,
+  AxonJudge,
+  AxonScoreTracker,
+  getHoldTicks,
+  formatAxonDiagnostics,
+  loadAxonFiles,
+  parseAxonFile,
+  beatToTimeSec,
+  noteScrollDistance,
+  scrollPositionAtTimeSec,
+} from "./dist/index.js";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("stage");
+const ctx = canvas.getContext("2d");
+const player = new AxonAudioPlayer();
+let chart = null;
+let charts = [];
+let judge = null;
+let scoreTracker = null;
+let animationId = 0;
+let hasAudio = false;
+const pressed = new Map();
+const pointers = new Map();
+const keyToLane = new Map([["s",0],["d",1],["f",2],["j",3],["k",4],["l",5]]);
+
+function resizeCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * ratio);
+  canvas.height = Math.round(rect.height * ratio);
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+function processEvents(events) {
+  for (const event of events) {
+    $("judgement").textContent = event.judgement.toUpperCase();
+  }
+  scoreTracker?.applyAll(events);
+  $("score").textContent = `SCORE ${(scoreTracker?.score ?? 0).toLocaleString("ja-JP")}`;
+  $("combo").textContent =
+    `COMBO ${scoreTracker?.combo ?? 0} / MAX ${scoreTracker?.maxCombo ?? 0}`;
+}
+
+function currentTime() {
+  return chart ? player.getChartTimeSec() : 0;
+}
+
+function draw() {
+  const width = canvas.width;
+  const height = canvas.height;
+  const laneWidth = width / 6;
+  const judgeY = height * 0.84;
+  const pixelsPerScroll = height * 0.42;
+  const now = currentTime();
+
+  ctx.clearRect(0, 0, width, height);
+  for (let lane = 0; lane < 6; lane++) {
+    ctx.fillStyle = pressed.has(lane) ? "rgba(110,231,255,.20)" : lane % 2 ? "rgba(255,255,255,.025)" : "transparent";
+    ctx.fillRect(lane * laneWidth, 0, laneWidth, height);
+    ctx.strokeStyle = "rgba(255,255,255,.13)";
+    ctx.beginPath();
+    ctx.moveTo(lane * laneWidth, 0);
+    ctx.lineTo(lane * laneWidth, height);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "#6ee7ff";
+  ctx.lineWidth = Math.max(2, height * 0.004);
+  ctx.beginPath();
+  ctx.moveTo(0, judgeY);
+  ctx.lineTo(width, judgeY);
+  ctx.stroke();
+
+  if (chart) {
+    const nowScroll = scrollPositionAtTimeSec(chart.timeline, now);
+    for (const note of chart.notes) {
+      const endTime = note.endTimeSec ?? note.timeSec;
+      if (endTime < now - 0.3) continue;
+      const distance = noteScrollDistance(chart, note, now);
+      if (distance > 3.2) continue;
+      const x = note.laneStart * laneWidth + laneWidth * 0.08;
+      const w = note.width * laneWidth - laneWidth * 0.16;
+      const y = judgeY - distance * pixelsPerScroll;
+      const noteHeight = Math.max(10, height * 0.018);
+
+      if (note.kind === "hold" && note.endTimeSec !== undefined) {
+        const endDistance = scrollPositionAtTimeSec(chart.timeline, note.endTimeSec) - nowScroll;
+        const endY = judgeY - endDistance * pixelsPerScroll;
+        ctx.fillStyle = "rgba(110,231,255,.35)";
+        ctx.fillRect(x + w * 0.18, endY, w * 0.64, Math.max(0, y - endY));
+        ctx.fillStyle = "#b8f3ff";
+        ctx.fillRect(x, endY - noteHeight / 2, w, noteHeight);
+        ctx.fillStyle = "rgba(255,255,255,.75)";
+        for (const tick of getHoldTicks(chart, note)) {
+          const tickDistance = scrollPositionAtTimeSec(chart.timeline, tick.timeSec) - nowScroll;
+          const tickY = judgeY - tickDistance * pixelsPerScroll;
+          ctx.fillRect(x + w * 0.18, tickY - 1, w * 0.64, 2);
+        }
+      }
+
+      ctx.fillStyle = note.kind === "flick" ? "#ffd166" : note.kind === "hold" ? "#6ee7ff" : "#f4f6ff";
+      if (note.kind === "flick") {
+        ctx.beginPath();
+        ctx.ellipse(x + w / 2, y, w / 2, noteHeight * 0.9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = Math.max(3, noteHeight * 0.28);
+        ctx.beginPath();
+        ctx.moveTo(x + w * 0.28, y - noteHeight * 1.15);
+        ctx.lineTo(x + w * 0.5, y - noteHeight * 1.85);
+        ctx.lineTo(x + w * 0.72, y - noteHeight * 1.15);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.roundRect(x, y - noteHeight / 2, w, noteHeight, noteHeight / 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  $("time").textContent = `${now.toFixed(2)}s`;
+  if (judge && player.isPlaying) processEvents(judge.update(now));
+  animationId = requestAnimationFrame(draw);
+}
+animationId = requestAnimationFrame(draw);
+
+function updateMeta(hasAudio) {
+  if (!chart) return;
+  $("meta").textContent =
+    `${chart.metadata.title}${chart.metadata.subtitle ? ` — ${chart.metadata.subtitle}` : ""}` +
+    `${chart.metadata.artist ? `\nArtist: ${chart.metadata.artist}` : ""}` +
+    `${chart.metadata.charter ? ` / Charter: ${chart.metadata.charter}` : ""}\n` +
+    `${chart.metadata.difficulty} Lv.${chart.metadata.level} / BPM ${chart.metadata.bpm} / ${chart.notes.length} notes / ${chart.durationSec.toFixed(2)}s` +
+    (hasAudio ? "" : "\n音源が未選択のため再生できません。");
+}
+
+$("difficultySelect").addEventListener("change", (event) => {
+  chart = charts[Number(event.target.value)] ?? null;
+  judge = chart ? new AxonJudge(chart) : null;
+  scoreTracker = chart ? new AxonScoreTracker(chart) : null;
+  processEvents([]);
+  player.stop();
+  $("pauseButton").disabled = true;
+  updateMeta(hasAudio);
+});
+
+$("loadButton").addEventListener("click", async () => {
+  const chartFile = $("chartFile").files[0];
+  const audioFile = $("audioFile").files[0];
+  $("diagnostics").textContent = "";
+  if (!chartFile) {
+    $("diagnostics").textContent = ".axon ファイルを選んでください。";
+    return;
+  }
+  const loaded = await loadAxonFiles(chartFile, audioFile);
+  charts = loaded.charts;
+  chart = loaded.chart;
+  const difficultySelect = $("difficultySelect");
+  difficultySelect.replaceChildren(
+    ...charts.map((candidate, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = `${candidate.metadata.difficulty} Lv.${candidate.metadata.level}`;
+      return option;
+    }),
+  );
+  difficultySelect.disabled = charts.length === 0;
+  $("diagnostics").textContent = loaded.diagnostics.length
+    ? formatAxonDiagnostics(loaded.diagnostics, chartFile.name)
+    : "";
+  if (!chart) {
+    $("meta").textContent = "譜面を読み込めませんでした。エラーを修正してください。";
+    $("playButton").disabled = true;
+    return;
+  }
+  hasAudio = Boolean(loaded.audioData);
+  if (loaded.audioData) await player.loadArrayBuffer(loaded.audioData);
+  judge = new AxonJudge(chart);
+  scoreTracker = new AxonScoreTracker(chart);
+  processEvents([]);
+  updateMeta(hasAudio);
+  $("playButton").disabled = !hasAudio;
+  $("pauseButton").disabled = true;
+});
+
+
+function makeClickTrack(chart) {
+  const sampleRate = 44100;
+  const offset = chart.metadata.offsetSec;
+  const duration = offset + chart.durationSec + 1;
+  const frames = Math.ceil(duration * sampleRate);
+  const data = new Float32Array(frames);
+  const measureStarts = new Set(chart.measures.map((m) => Math.round(m.startBeat * 1000)));
+  for (let beat = 0; beat <= chart.durationBeats; beat++) {
+    const start = Math.floor((offset + beatToTimeSec(chart.timeline, beat)) * sampleRate);
+    const accent = measureStarts.has(Math.round(beat * 1000));
+    const freq = accent ? 1568 : 1046;
+    const length = Math.floor(sampleRate * 0.07);
+    for (let i = 0; i < length && start + i < frames; i++) {
+      data[start + i] += Math.sin(2 * Math.PI * freq * i / sampleRate) * Math.exp(-i / (sampleRate * 0.018)) * (accent ? 0.5 : 0.3);
+    }
+  }
+  const buffer = new ArrayBuffer(44 + frames * 2);
+  const view = new DataView(buffer);
+  const writeText = (offsetBytes, text) => { for (let i = 0; i < text.length; i++) view.setUint8(offsetBytes + i, text.charCodeAt(i)); };
+  writeText(0, "RIFF"); view.setUint32(4, 36 + frames * 2, true); writeText(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); writeText(36, "data");
+  view.setUint32(40, frames * 2, true);
+  for (let i = 0; i < frames; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, data[i])) * 32767, true);
+  return buffer;
+}
+
+$("sampleButton").addEventListener("click", async () => {
+  $("diagnostics").textContent = "";
+  try {
+    const response = await fetch("./examples/beyond-the-axis.axon");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const parsed = parseAxonFile(await response.text());
+    charts = parsed.file?.charts ?? [];
+    chart = charts[0] ?? null;
+    $("diagnostics").textContent = parsed.diagnostics.length
+      ? formatAxonDiagnostics(parsed.diagnostics, "beyond-the-axis.axon") : "";
+    if (!chart) throw new Error("サンプル譜面を読み込めませんでした。");
+    const difficultySelect = $("difficultySelect");
+    difficultySelect.replaceChildren(...charts.map((candidate, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = `${candidate.metadata.difficulty} Lv.${candidate.metadata.level}`;
+      return option;
+    }));
+    difficultySelect.disabled = charts.length === 0;
+    await player.loadArrayBuffer(makeClickTrack(chart));
+    hasAudio = true;
+    judge = new AxonJudge(chart);
+    scoreTracker = new AxonScoreTracker(chart);
+    processEvents([]);
+    updateMeta(true);
+    $("meta").textContent += "\n音源はクリック音のサンプルです。";
+    $("playButton").disabled = false;
+    $("pauseButton").disabled = true;
+  } catch (error) {
+    $("diagnostics").textContent = String(error?.message ?? error);
+  }
+});
+
+$("playButton").addEventListener("click", async () => {
+  if (!chart) return;
+  judge = new AxonJudge(chart);
+  scoreTracker = new AxonScoreTracker(chart);
+  processEvents([]);
+  $("judgement").textContent = "READY";
+  await player.play(chart, {
+    onEnded: () => {
+      $("judgement").textContent = "FINISH";
+      $("pauseButton").disabled = true;
+    },
+  });
+  $("pauseButton").disabled = false;
+  $("pauseButton").textContent = "一時停止";
+});
+
+$("pauseButton").addEventListener("click", async () => {
+  if (player.isPlaying) {
+    player.pause();
+    $("pauseButton").textContent = "再開";
+  } else {
+    await player.resume();
+    $("pauseButton").textContent = "一時停止";
+  }
+});
+
+function pressLane(lane, flick = false) {
+  pressed.set(lane, (pressed.get(lane) ?? 0) + 1);
+  if (judge && chart) {
+    processEvents(judge.press(lane, currentTime()));
+    if (flick) processEvents(judge.flick(lane, currentTime()));
+  }
+}
+function flickLane(lane) {
+  if (judge && chart) processEvents(judge.flick(lane, currentTime()));
+}
+function releaseLane(lane) {
+  const count = (pressed.get(lane) ?? 0) - 1;
+  if (count > 0) pressed.set(lane, count);
+  else pressed.delete(lane);
+  if (judge && chart) processEvents(judge.release(lane, currentTime()));
+}
+
+window.addEventListener("keydown", (event) => {
+  const lane = keyToLane.get(event.key.toLowerCase());
+  if (lane !== undefined && !event.repeat) pressLane(lane, true);
+});
+window.addEventListener("keyup", (event) => {
+  const lane = keyToLane.get(event.key.toLowerCase());
+  if (lane !== undefined) releaseLane(lane);
+});
+
+function pointerLane(event) {
+  const rect = canvas.getBoundingClientRect();
+  return Math.max(0, Math.min(5, Math.floor(((event.clientX - rect.left) / rect.width) * 6)));
+}
+canvas.addEventListener("pointerdown", (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  const lane = pointerLane(event);
+  pointers.set(event.pointerId, {
+    lane,
+    startX: event.clientX,
+    startY: event.clientY,
+    flicked: false,
+  });
+  pressLane(lane);
+});
+canvas.addEventListener("pointermove", (event) => {
+  const pointer = pointers.get(event.pointerId);
+  if (!pointer) return;
+  const lane = pointerLane(event);
+
+  if (!pointer.flicked) {
+    const distance = Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY);
+    if (distance >= 28) {
+      pointer.flicked = true;
+      flickLane(lane);
+    }
+  }
+
+  if (lane === pointer.lane) return;
+  const oldLane = pointer.lane;
+  pointer.lane = lane;
+  releaseLane(oldLane);
+  pressLane(lane);
+});
+function endPointer(event) {
+  const pointer = pointers.get(event.pointerId);
+  pointers.delete(event.pointerId);
+  if (!pointer) return;
+  if (!pointer.flicked) {
+    const distance = Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY);
+    if (distance >= 28) flickLane(pointerLane(event));
+  }
+  releaseLane(pointer.lane);
+}
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+</script>
+</body>
+</html>
