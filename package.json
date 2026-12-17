@@ -1,0 +1,1 @@
+{"description":"Parser, timing engine, loader, and judgement helpers for AXIØN .axon charts","exports":{".":"./dist/index.js"},"name":"axion-chart","private":true,"scripts":{"build":"bun build src/index.ts --outdir dist --target browser --format esm","demo":"bun run build && python3 -m http.server 5173","test":"bun test"},"type":"module","version":"0.1.0"}

@@ -1,0 +1,40 @@
+// One song, multiple difficulties in a single .axon file.
+title="Beyond the Axis"
+s-title="AXIØN Original"
+artist="AXIØN Sound Team"
+charter="きなこ"
+jacket=jacket.png
+preview=42.500,15.000
+bpm=180
+song=sample.ogg
+off=0.000
+h-key=6
+
+diff=eazy
+level=5
+##START##
+1000,
+0100,
+0010,
+0001,
+##FINISH##
+
+diff=hard
+level=18
+##START##
+123456,
+[16]0[25]0[34]0[123456]0,
+[1s6]000[1e6],
+[3d]000,
+##FINISH##
+
+diff=expart
+level=27
+charter="Guest Charter"
+##START##
+123456123456,
+[16][25][34][AE],
+[1s2]343[1e2],
+##c-bpm=190##
+123456654321,
+##FINISH##

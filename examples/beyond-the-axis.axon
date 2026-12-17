@@ -1,0 +1,37 @@
+title="Beyond the Axis"
+s-title="AXIØN Original"
+bpm=180
+song=sample.ogg
+off=0.000
+h-key=6
+diff=expart
+level=27
+
+##START##
+
+123456,
+100200300400,
+1234566543210000,
+
+[16]0[25]0[34]0[123456]0,
+
+[1s2]343[1e2],
+
+##c-bpm=190##
+##c-speed=1.5##
+
+123456123456,
+[16][25][34][AE],
+
+##c-beat=3/4##
+
+123456,
+[1s6]000[1e6],
+
+##c-beat=4/4##
+##c-bpm=180##
+##c-speed=1.0##
+
+123456,
+
+##FINISH##
