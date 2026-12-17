@@ -26,6 +26,28 @@
     #judgement { font-size: clamp(28px, 6vw, 52px); font-weight: 900; letter-spacing: .08em; text-align: center; }
     .hint { color: #aab3cc; text-align: center; }
     code { color: #6ee7ff; }
+
+    #songList { display: grid; gap: 10px; margin-bottom: 14px; }
+    .songRow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 14px;
+      background: linear-gradient(100deg, #b8e6c9, #57b8a2 55%, #1d6f77); border: 2px solid transparent; cursor: pointer; }
+    .songRow.selected { border-color: #fff; box-shadow: 0 0 0 3px rgba(110,231,255,.55); }
+    .songCard { flex: 1; min-width: 0; background: rgba(255,255,255,.92); color: #17303a; border-radius: 10px;
+      padding: 8px 12px 8px 44px; position: relative; }
+    .songCard::before { content: "▶"; position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+      width: 22px; height: 22px; border: 2px solid #17303a; border-radius: 50%; display: grid; place-items: center; font-size: 10px; }
+    .songTitle { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .songArtist { font-size: 12px; color: #5a7180; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .diffs { display: flex; gap: 6px; }
+    .diffBtn { width: 46px; height: 46px; border-radius: 50%; padding: 0; color: #fff; font-size: 18px; font-weight: 900;
+      border: 3px solid rgba(255,255,255,.75); text-shadow: 0 1px 3px rgba(0,0,0,.5); position: relative; }
+    .diffBtn small { display: block; font-size: 7px; letter-spacing: .04em; font-weight: 700; }
+    .diffBtn.eazy { background: radial-gradient(circle at 35% 30%, #7cc4ff, #1663c7); }
+    .diffBtn.normal { background: radial-gradient(circle at 35% 30%, #5fe3c0, #0a8a6d); }
+    .diffBtn.hard { background: radial-gradient(circle at 35% 30%, #ffc46b, #e07b00); }
+    .diffBtn.expart { background: radial-gradient(circle at 35% 30%, #ff8a7a, #c81e2b); }
+    .diffBtn.chaos { background: radial-gradient(circle at 35% 30%, #d98aff, #7b1ec8); }
+    .diffBtn.selected { outline: 3px solid #fff; outline-offset: 2px; transform: scale(1.08); }
+    @media (max-width: 640px) { .diffBtn { width: 38px; height: 38px; font-size: 15px; } .songCard { padding-left: 38px; } }
   </style>
 </head>
 <body>
@@ -34,6 +56,7 @@
   <div class="sub">6Keys rhythm game — .axon chart engine</div>
 
   <section class="panel">
+    <div id="songList" aria-label="選曲"></div>
     <div class="row">
       <label>.axon 譜面<input id="chartFile" type="file" accept=".axon,text/plain" /></label>
       <label>音源（.ogg 推奨）<input id="audioFile" type="file" accept="audio/*,.ogg" /></label>
@@ -43,7 +66,7 @@
       <button id="playButton" disabled>再生</button>
       <button id="pauseButton" class="secondary" disabled>一時停止</button>
     </div>
-    <p id="meta">「サンプルで遊ぶ」ですぐに遊べます。自分の <code>.axon</code> 譜面と音源も読み込めます。</p>
+    <p id="meta">曲と難易度を選んで「再生」を押してください。自分の <code>.axon</code> 譜面と音源も読み込めます。</p>
     <pre id="diagnostics"></pre>
   </section>
 
@@ -109,68 +132,126 @@ function currentTime() {
   return chart ? player.getChartTimeSec() : 0;
 }
 
-function draw() {
+function laneGeometry() {
   const width = canvas.width;
   const height = canvas.height;
-  const laneWidth = width / 6;
-  const judgeY = height * 0.84;
-  const pixelsPerScroll = height * 0.42;
+  return {
+    width, height,
+    cx: width / 2,
+    judgeY: height * 0.86,
+    horizonY: height * 0.06,
+    bottomHalf: width * 0.48,
+    topHalf: width * 0.13,
+  };
+}
+function project(geo, laneFloat, distance) {
+  const depth = 1 / (1 + Math.max(-0.2, distance) * 0.85);
+  const y = geo.horizonY + (geo.judgeY - geo.horizonY) * depth;
+  const half = geo.topHalf + (geo.bottomHalf - geo.topHalf) * depth;
+  const x = geo.cx + ((laneFloat / 6) * 2 - 1) * half;
+  return { x, y, scale: 0.22 + 0.78 * depth, half };
+}
+
+function draw() {
+  const geo = laneGeometry();
+  const { width, height, judgeY, horizonY } = geo;
   const now = currentTime();
 
-  ctx.clearRect(0, 0, width, height);
-  for (let lane = 0; lane < 6; lane++) {
-    ctx.fillStyle = pressed.has(lane) ? "rgba(110,231,255,.20)" : lane % 2 ? "rgba(255,255,255,.025)" : "transparent";
-    ctx.fillRect(lane * laneWidth, 0, laneWidth, height);
-    ctx.strokeStyle = "rgba(255,255,255,.13)";
-    ctx.beginPath();
-    ctx.moveTo(lane * laneWidth, 0);
-    ctx.lineTo(lane * laneWidth, height);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = "#6ee7ff";
-  ctx.lineWidth = Math.max(2, height * 0.004);
+  const bg = ctx.createLinearGradient(0, 0, 0, height);
+  bg.addColorStop(0, "#1b2a52");
+  bg.addColorStop(0.5, "#0d1430");
+  bg.addColorStop(1, "#05070d");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, width, height);
+
+  // lane trapezoid
   ctx.beginPath();
-  ctx.moveTo(0, judgeY);
-  ctx.lineTo(width, judgeY);
-  ctx.stroke();
+  ctx.moveTo(geo.cx - geo.topHalf, horizonY);
+  ctx.lineTo(geo.cx + geo.topHalf, horizonY);
+  ctx.lineTo(geo.cx + geo.bottomHalf, judgeY + height * 0.1);
+  ctx.lineTo(geo.cx - geo.bottomHalf, judgeY + height * 0.1);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(20,32,72,.72)";
+  ctx.fill();
+
+  for (let lane = 0; lane < 6; lane++) {
+    if (pressed.has(lane)) {
+      const a = project(geo, lane, 3.4), b = project(geo, lane + 1, 3.4);
+      const c = project(geo, lane + 1, -0.18), d = project(geo, lane, -0.18);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(110,231,255,.28)";
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = "rgba(160,200,255,.35)";
+  ctx.lineWidth = Math.max(1, height * 0.0016);
+  for (let lane = 0; lane <= 6; lane++) {
+    const top = project(geo, lane, 3.4);
+    const bottom = project(geo, lane, -0.18);
+    ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(bottom.x, bottom.y); ctx.stroke();
+  }
 
   if (chart) {
     const nowScroll = scrollPositionAtTimeSec(chart.timeline, now);
-    for (const note of chart.notes) {
-      const endTime = note.endTimeSec ?? note.timeSec;
-      if (endTime < now - 0.3) continue;
-      const distance = noteScrollDistance(chart, note, now);
-      if (distance > 3.2) continue;
-      const x = note.laneStart * laneWidth + laneWidth * 0.08;
-      const w = note.width * laneWidth - laneWidth * 0.16;
-      const y = judgeY - distance * pixelsPerScroll;
-      const noteHeight = Math.max(10, height * 0.018);
-
+    // measure lines
+    ctx.strokeStyle = "rgba(160,200,255,.22)";
+    for (const measure of chart.measures) {
+      const distance = scrollPositionAtTimeSec(chart.timeline, measure.startTimeSec) - nowScroll;
+      if (distance < -0.1 || distance > 3.4) continue;
+      const a = project(geo, 0, distance), b = project(geo, 6, distance);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    const visible = chart.notes
+      .map((note) => ({ note, distance: noteScrollDistance(chart, note, now) }))
+      .filter(({ note, distance }) => (note.endTimeSec ?? note.timeSec) >= now - 0.3 && distance <= 3.4)
+      .sort((a, b) => b.distance - a.distance);
+    for (const { note, distance } of visible) {
+      const start = project(geo, note.laneStart, distance);
+      const end = project(geo, note.laneEnd + 1, distance);
+      const noteHeight = Math.max(4, height * 0.02 * start.scale);
+      const x = start.x + (end.x - start.x) * 0.06;
+      const w = (end.x - start.x) * 0.88;
+      const y = start.y;
       if (note.kind === "hold" && note.endTimeSec !== undefined) {
         const endDistance = scrollPositionAtTimeSec(chart.timeline, note.endTimeSec) - nowScroll;
-        const endY = judgeY - endDistance * pixelsPerScroll;
-        ctx.fillStyle = "rgba(110,231,255,.35)";
-        ctx.fillRect(x + w * 0.18, endY, w * 0.64, Math.max(0, y - endY));
+        const es = project(geo, note.laneStart, endDistance);
+        const ee = project(geo, note.laneEnd + 1, endDistance);
+        const inset = (p, q) => [p.x + (q.x - p.x) * 0.24, p.x + (q.x - p.x) * 0.76];
+        const [bx1, bx2] = inset(start, end);
+        const [tx1, tx2] = inset(es, ee);
+        ctx.beginPath();
+        ctx.moveTo(tx1, es.y); ctx.lineTo(tx2, es.y); ctx.lineTo(bx2, y); ctx.lineTo(bx1, y);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(110,231,255,.38)";
+        ctx.fill();
         ctx.fillStyle = "#b8f3ff";
-        ctx.fillRect(x, endY - noteHeight / 2, w, noteHeight);
-        ctx.fillStyle = "rgba(255,255,255,.75)";
+        const ew = (ee.x - es.x) * 0.88;
+        ctx.beginPath();
+        ctx.roundRect(es.x + (ee.x - es.x) * 0.06, es.y - noteHeight * es.scale / start.scale / 2, ew, noteHeight * es.scale / start.scale, noteHeight / 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.8)";
         for (const tick of getHoldTicks(chart, note)) {
           const tickDistance = scrollPositionAtTimeSec(chart.timeline, tick.timeSec) - nowScroll;
-          const tickY = judgeY - tickDistance * pixelsPerScroll;
-          ctx.fillRect(x + w * 0.18, tickY - 1, w * 0.64, 2);
+          if (tickDistance < 0 || tickDistance > 3.4) continue;
+          const ts = project(geo, note.laneStart, tickDistance);
+          const te = project(geo, note.laneEnd + 1, tickDistance);
+          ctx.fillRect(ts.x + (te.x - ts.x) * 0.24, ts.y - 1, (te.x - ts.x) * 0.52, 2);
         }
       }
-
       ctx.fillStyle = note.kind === "flick" ? "#ffd166" : note.kind === "hold" ? "#6ee7ff" : "#f4f6ff";
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.shadowBlur = 12 * start.scale;
       if (note.kind === "flick") {
         ctx.beginPath();
         ctx.ellipse(x + w / 2, y, w / 2, noteHeight * 0.9, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = "#ffd166";
-        ctx.lineWidth = Math.max(3, noteHeight * 0.28);
+        ctx.lineWidth = Math.max(2, noteHeight * 0.3);
         ctx.beginPath();
         ctx.moveTo(x + w * 0.28, y - noteHeight * 1.15);
-        ctx.lineTo(x + w * 0.5, y - noteHeight * 1.85);
+        ctx.lineTo(x + w * 0.5, y - noteHeight * 1.9);
         ctx.lineTo(x + w * 0.72, y - noteHeight * 1.15);
         ctx.stroke();
       } else {
@@ -178,8 +259,15 @@ function draw() {
         ctx.roundRect(x, y - noteHeight / 2, w, noteHeight, noteHeight / 2);
         ctx.fill();
       }
+      ctx.shadowBlur = 0;
     }
   }
+
+  // judgement line
+  const jl = project(geo, 0, 0), jr = project(geo, 6, 0);
+  ctx.strokeStyle = "#6ee7ff";
+  ctx.lineWidth = Math.max(2, height * 0.004);
+  ctx.beginPath(); ctx.moveTo(jl.x, judgeY); ctx.lineTo(jr.x, judgeY); ctx.stroke();
 
   $("time").textContent = `${now.toFixed(2)}s`;
   if (judge && player.isPlaying) processEvents(judge.update(now));
@@ -263,6 +351,16 @@ function makeClickTrack(chart) {
       data[start + i] += Math.sin(2 * Math.PI * freq * i / sampleRate) * Math.exp(-i / (sampleRate * 0.018)) * (accent ? 0.5 : 0.3);
     }
   }
+  const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+  for (const note of chart.notes) {
+    const start = Math.floor((offset + note.timeSec) * sampleRate);
+    const freq = scale[note.laneStart] * (note.kind === "flick" ? 1.5 : 1);
+    const length = Math.floor(sampleRate * (note.kind === "hold" ? Math.max(0.2, (note.endTimeSec ?? note.timeSec) - note.timeSec) : 0.22));
+    for (let i = 0; i < length && start + i < frames; i++) {
+      const env = note.kind === "hold" ? 0.16 : 0.28 * Math.exp(-i / (sampleRate * 0.09));
+      data[start + i] += (Math.sin(2 * Math.PI * freq * i / sampleRate) + 0.4 * Math.sin(4 * Math.PI * freq * i / sampleRate)) * env;
+    }
+  }
   const buffer = new ArrayBuffer(44 + frames * 2);
   const view = new DataView(buffer);
   const writeText = (offsetBytes, text) => { for (let i = 0; i < text.length; i++) view.setUint8(offsetBytes + i, text.charCodeAt(i)); };
@@ -307,6 +405,91 @@ $("sampleButton").addEventListener("click", async () => {
     $("diagnostics").textContent = String(error?.message ?? error);
   }
 });
+
+
+const SONGS = [
+  { file: "./examples/songs/neon-circuit.axon", title: "Neon Circuit", artist: "AXIØN Sound Team", diffs: [["eazy",5],["normal",9],["hard",15],["expart",21],["chaos",27]] },
+  { file: "./examples/songs/crystal-rain.axon", title: "Crystal Rain", artist: "AXIØN Sound Team", diffs: [["eazy",4],["normal",8],["hard",13],["expart",19]] },
+  { file: "./examples/songs/gearbox-waltz.axon", title: "Gearbox Waltz", artist: "AXIØN Sound Team", diffs: [["eazy",6],["normal",10],["hard",16],["expart",22]] },
+  { file: "./examples/songs/starlight-drive.axon", title: "Starlight Drive", artist: "AXIØN Sound Team", diffs: [["eazy",7],["normal",12],["hard",18],["expart",25],["chaos",29]] },
+  { file: "./examples/songs/midnight-signal.axon", title: "Midnight Signal", artist: "AXIØN Sound Team", diffs: [["eazy",3],["normal",7],["hard",12],["expart",17]] },
+  { file: "./examples/songs/prism-garden.axon", title: "Prism Garden", artist: "AXIØN Sound Team", diffs: [["eazy",5],["normal",10],["hard",14],["expart",20],["chaos",26]] },
+  { file: "./examples/beyond-the-axis.axon", title: "Beyond the Axis", artist: "AXIØN Original", diffs: [["expart",27]] },
+];
+let selectedSong = -1;
+let selectedDiff = -1;
+
+async function selectSong(songIndex, diffIndex) {
+  selectedSong = songIndex;
+  selectedDiff = diffIndex;
+  document.querySelectorAll(".songRow").forEach((row, i) => row.classList.toggle("selected", i === songIndex));
+  document.querySelectorAll(".diffBtn").forEach((btn) =>
+    btn.classList.toggle("selected", Number(btn.dataset.song) === songIndex && Number(btn.dataset.diff) === diffIndex));
+  $("diagnostics").textContent = "";
+  try {
+    const song = SONGS[songIndex];
+    const response = await fetch(song.file);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const parsed = parseAxonFile(await response.text());
+    charts = parsed.file?.charts ?? [];
+    chart = charts[diffIndex] ?? null;
+    if (!chart) throw new Error("譜面を読み込めませんでした。");
+    const difficultySelect = $("difficultySelect");
+    difficultySelect.replaceChildren(...charts.map((candidate, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = `${candidate.metadata.difficulty} Lv.${candidate.metadata.level}`;
+      return option;
+    }));
+    difficultySelect.value = String(diffIndex);
+    difficultySelect.disabled = charts.length === 0;
+    await player.loadArrayBuffer(makeClickTrack(chart));
+    hasAudio = true;
+    judge = new AxonJudge(chart);
+    scoreTracker = new AxonScoreTracker(chart);
+    processEvents([]);
+    updateMeta(true);
+    $("playButton").disabled = false;
+    $("pauseButton").disabled = true;
+    $("judgement").textContent = "READY";
+  } catch (error) {
+    $("diagnostics").textContent = String(error?.message ?? error);
+  }
+}
+
+function renderSongList() {
+  const list = $("songList");
+  list.replaceChildren(...SONGS.map((song, songIndex) => {
+    const row = document.createElement("div");
+    row.className = "songRow";
+    const card = document.createElement("div");
+    card.className = "songCard";
+    const title = document.createElement("div");
+    title.className = "songTitle";
+    title.textContent = song.title;
+    const artist = document.createElement("div");
+    artist.className = "songArtist";
+    artist.textContent = song.artist;
+    card.append(title, artist);
+    card.addEventListener("click", () => selectSong(songIndex, Math.min(2, song.diffs.length - 1)));
+    const diffs = document.createElement("div");
+    diffs.className = "diffs";
+    song.diffs.forEach(([name, level], diffIndex) => {
+      const btn = document.createElement("button");
+      btn.className = `diffBtn ${name}`;
+      btn.dataset.song = String(songIndex);
+      btn.dataset.diff = String(diffIndex);
+      btn.title = `${name} Lv.${level}`;
+      btn.innerHTML = `${level}<small>${name.toUpperCase()}</small>`;
+      btn.addEventListener("click", () => selectSong(songIndex, diffIndex));
+      diffs.append(btn);
+    });
+    row.append(card, diffs);
+    return row;
+  }));
+}
+renderSongList();
+selectSong(0, 2);
 
 $("playButton").addEventListener("click", async () => {
   if (!chart) return;
@@ -362,7 +545,14 @@ window.addEventListener("keyup", (event) => {
 
 function pointerLane(event) {
   const rect = canvas.getBoundingClientRect();
-  return Math.max(0, Math.min(5, Math.floor(((event.clientX - rect.left) / rect.width) * 6)));
+  const ratio = window.devicePixelRatio || 1;
+  const geo = laneGeometry();
+  const y = (event.clientY - rect.top) * ratio;
+  const t = Math.max(0, Math.min(1, (y - geo.horizonY) / (geo.judgeY - geo.horizonY)));
+  const half = geo.topHalf + (geo.bottomHalf - geo.topHalf) * t;
+  const x = (event.clientX - rect.left) * ratio;
+  const laneFloat = ((x - geo.cx) / half + 1) / 2 * 6;
+  return Math.max(0, Math.min(5, Math.floor(laneFloat)));
 }
 canvas.addEventListener("pointerdown", (event) => {
   canvas.setPointerCapture(event.pointerId);

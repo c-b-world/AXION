@@ -7,7 +7,7 @@ AXIØN Draft 1.0 の `.axon` 譜面を読み込み、ゲーム内で描画・判
 
 GitHub Pages: https://c-b-world.github.io/AXION/
 
-「サンプルで遊ぶ」でサンプル譜面（クリック音）をすぐにプレイできます。
+選曲画面で曲と難易度（eazy〜chaos）を選んでプレイできます。収録曲は `examples/songs/` の `.axon` 譜面で、音源はブラウザで合成されます。
 自分の `.axon` 譜面と音源ファイルも読み込めます。
 
 ## 実装済み
